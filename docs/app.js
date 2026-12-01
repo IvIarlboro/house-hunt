@@ -203,8 +203,11 @@
     S.meta ||= await (await fetch(`data/meta.json?t=${Date.now()}`, { cache: 'no-store' })).json();
     S.key = await deriveKey(pass, S.meta);
     const lst = await readFile('listings.enc.json'); // through Pages first: proves the passphrase
-    try { S.data = await decryptBox(lst.box); } catch { throw new Error('That passphrase did not work.'); }
+    if (!lst.box) throw new Error('No listings file yet.');
+    try { S.data = await decryptBox(lst.box); } catch { const e = new Error('That passphrase did not work.'); e.badPass = true; throw e; }
     LS.set('hh-pass', pass);
+    // Ask the browser to keep this site's storage (the saved passphrase) instead of clearing it.
+    try { navigator.storage?.persist?.(); } catch { }
     await loadToken();
     await loadAll();
   }
@@ -1013,6 +1016,7 @@
     } catch { } finally { refreshing = false; }
   }
   function start() {
+    if (S.started) return; S.started = true;
     $('#lock').hidden = true; $('#main').hidden = false;
     render();
     if (!S.user || !(S.shared?.users || []).includes(S.user)) showWho();
@@ -1024,7 +1028,20 @@
     wire();
     const pass = LS.get('hh-pass');
     if (pass) {
-      try { await unlock(pass); start(); return; } catch { LS.del('hh-pass'); }
+      // Forget the saved passphrase only when it is actually wrong. A weak signal, a slow GitHub or a
+      // mid-publish refresh used to wipe it too, so people had to retype it after every hiccup.
+      const tryUnlock = async () => {
+        if (S.started) return;
+        try { await unlock(pass); start(); return; } catch (e) {
+          if (S.started) return;
+          $('#lock').hidden = false;
+          const msg = $('#lockMsg');
+          if (e.badPass) { LS.del('hh-pass'); msg.textContent = ''; $('#pass').focus(); return; }
+          msg.className = 'msg'; msg.textContent = 'Could not reach the site. Retrying…';
+          setTimeout(tryUnlock, 5000);
+        }
+      };
+      return tryUnlock();
     }
     $('#lock').hidden = false; $('#pass').focus();
   }
